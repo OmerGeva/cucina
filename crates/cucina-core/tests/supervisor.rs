@@ -223,3 +223,30 @@ fn gives_servers_distinct_ids() {
     sup.remove(&b.id).expect("remove b");
     assert!(sup.get(&a.id).is_none());
 }
+
+/// The app's listener waits on the main thread, and the main thread emits
+/// events of its own. One listener call in progress must not block another
+/// thread's event, or the two wait on each other and the app freezes.
+#[test]
+fn an_event_gets_through_while_a_listener_is_busy() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    scratch();
+    let sup = Supervisor::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let nested = std::sync::atomic::AtomicBool::new(false);
+    let weak = std::sync::Arc::downgrade(&sup);
+    sup.subscribe(Box::new(move |_| {
+        if nested.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let sup = weak.upgrade().expect("supervisor");
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            sup.request_show();
+            let _ = done.send(());
+        });
+        let _ = tx.send(finished.recv_timeout(Duration::from_secs(5)).is_ok());
+    }));
+    sup.request_show();
+    assert_eq!(rx.recv(), Ok(true), "the second event was blocked");
+}

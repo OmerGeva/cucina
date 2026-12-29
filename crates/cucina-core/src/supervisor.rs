@@ -160,7 +160,7 @@ pub struct Supervisor {
     next_run: AtomicU64,
     rt: Mutex<HashMap<String, Runtime>>,
     logs: Mutex<HashMap<String, Ring>>,
-    listeners: Mutex<Vec<Listener>>,
+    listeners: Mutex<Vec<Arc<Listener>>>,
     /// (has_pending, condvar) — the flusher parks here and burns no CPU while
     /// nothing is producing output.
     flush: Arc<(Mutex<bool>, Condvar)>,
@@ -203,13 +203,16 @@ impl Supervisor {
     // ---- events -----------------------------------------------------------
 
     pub fn subscribe(&self, listener: Listener) {
-        self.listeners.lock().unwrap().push(listener);
+        self.listeners.lock().unwrap().push(Arc::new(listener));
     }
 
     /// Never call while holding another lock: a listener may re-enter.
     fn emit(&self, ev: Event) {
-        let listeners = self.listeners.lock().unwrap();
-        for l in listeners.iter() {
+        // Called with the list's own lock released too. The app's listener waits
+        // on the main thread to redraw the menu bar, and the main thread emits
+        // events of its own: holding the lock here froze both for good.
+        let listeners = self.listeners.lock().unwrap().clone();
+        for l in &listeners {
             l(ev.clone());
         }
     }
