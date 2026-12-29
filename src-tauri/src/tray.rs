@@ -165,9 +165,8 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, sup: Arc<Supervisor>) -> tauri::Re
     let menu = build_menu(app, &views)?;
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(Image::from_bytes(IDLE_ICON)?)
         // Template mode lets macOS invert the mark for light and dark menu bars.
-        .icon_as_template(true)
+        .icon_templated(Image::from_bytes(IDLE_ICON)?)
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| on_menu_event(app, event.id().as_ref()))
@@ -197,10 +196,16 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, sup: &Arc<Supervisor>) {
     }
 
     let live = views.iter().filter(|v| v.status.state.is_live()).count();
+    // The uptime ticker comes through here every 30 seconds, for weeks. The
+    // icon and count only follow the number running, so leave them alone
+    // until it moves instead of decoding a new image each time.
+    let state = app.state::<crate::AppState>();
+    if state.tray_live.lock().unwrap().replace(live) == Some(live) {
+        return;
+    }
     let icon = if live > 0 { ACTIVE_ICON } else { IDLE_ICON };
     if let Ok(image) = Image::from_bytes(icon) {
-        let _ = tray.set_icon(Some(image));
-        let _ = tray.set_icon_as_template(true);
+        let _ = tray.set_icon_templated(Some(image));
     }
     // A bare count next to the mark, and nothing at all when idle. Clearing
     // has to be an empty string: passing None reads as "leave it alone" on

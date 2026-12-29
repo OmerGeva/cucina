@@ -6,23 +6,46 @@ use cucina_core::proto::ServerView;
 use cucina_core::{ipc, paths, Stray, Supervisor};
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindowBuilder};
 
 pub struct AppState {
     pub sup: Arc<Supervisor>,
     /// True while a slow ticker is refreshing the menu bar's uptime figures.
     ticking: AtomicBool,
+    /// How many servers the menu bar icon last showed as running.
+    pub tray_live: Mutex<Option<usize>>,
 }
 
 const EVENT: &str = "cucina://event";
 
+/// Bring the window forward, building it again if it was closed. Closing
+/// destroys it, because a hidden one keeps three WebKit processes and about
+/// 100 MB alive for as long as Cucina sits in the menu bar.
+///
+/// Main thread only: building a window waits on it.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        return;
+    }
+    let Some(config) = app.config().app.windows.first() else {
+        return;
+    };
+    // The flag tells the UI this is a return visit: no opening animation, and
+    // back to the page that was open.
+    let built = WebviewWindowBuilder::from_config(app, config).and_then(|w| {
+        w.initialization_script("window.__cucinaReopened = true")
+            .build()
+    });
+    match built {
+        Ok(window) => {
+            let _ = window.set_focus();
+        }
+        Err(e) => eprintln!("cucina: couldn't open the window: {e}"),
     }
 }
 
@@ -421,6 +444,7 @@ pub fn run() {
         .manage(AppState {
             sup: sup.clone(),
             ticking: AtomicBool::new(false),
+            tray_live: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             list_servers,
@@ -483,16 +507,17 @@ pub fn run() {
             sup.subscribe(Box::new(move |ev| {
                 match &ev {
                     // A second launch asked us to come forward.
-                    Event::Show => show_main_window(&event_handle),
+                    // Arrives on the socket's thread; windows belong to the
+                    // main one.
+                    Event::Show => {
+                        let app = event_handle.clone();
+                        let _ = event_handle.run_on_main_thread(move || show_main_window(&app));
+                    }
                     // Log traffic is the chatty one: skip it entirely while the
-                    // window is hidden. The ring buffer still has it when the
+                    // window is closed. The ring buffer still has it when the
                     // window comes back.
                     Event::Log { .. } => {
-                        let visible = event_handle
-                            .get_webview_window("main")
-                            .and_then(|w| w.is_visible().ok())
-                            .unwrap_or(false);
-                        if visible {
+                        if event_handle.get_webview_window("main").is_some() {
                             let _ = event_handle.emit(EVENT, &ev);
                         }
                     }
@@ -514,19 +539,16 @@ pub fn run() {
             sup.start_auto();
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Closing the window puts Cucina in the menu bar rather than
-            // killing everything it's tending.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-            }
-        })
         .build(tauri::generate_context!())
         .expect("error while building Cucina")
         .run(|app, event| match event {
             // Dock icon click with no visible window.
             tauri::RunEvent::Reopen { .. } => show_main_window(app),
+            // No code means the last window closed. That puts Cucina in the
+            // menu bar rather than killing everything it's tending.
+            tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } => api.prevent_exit(),
             tauri::RunEvent::ExitRequested { .. } => {
                 app.state::<AppState>().sup.shutdown();
             }
