@@ -218,7 +218,7 @@ startup is not mistaken for a path.
 
 **It does nothing when idle.** Ports are found with a bounded `lsof` probe when a server
 starts, plus a regex fast path over stdout — never by polling. The menu bar redraws on real
-state changes only. Log events are batched, and dropped entirely while the window is hidden.
+state changes only. Log events are batched, and dropped entirely while the window is closed.
 An idle Cucina should not appear in Activity Monitor's energy list at all.
 
 ## Platform support

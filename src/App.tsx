@@ -17,6 +17,16 @@ const MAX_LINES = 2000
  *  `holding` also covers the first read, so nothing is shown half-filled. */
 type Launch = 'holding' | 'arriving' | 'done'
 
+/** Closing the window destroys it, so the app sets this when it builds another
+ *  one. A return visit skips the opening and goes back to the page left open. */
+const reopened = (window as unknown as { __cucinaReopened?: boolean }).__cucinaReopened === true
+const ROUTE_KEY = 'cucina.route'
+
+function lastRoute(): Route {
+  const saved = reopened ? localStorage.getItem(ROUTE_KEY) : null
+  return saved ? (JSON.parse(saved) as Route) : { kind: 'all' }
+}
+
 export default function App() {
   const [views, setViews] = useState<ServerView[]>([])
   const [groups, setGroups] = useState<Group[]>([])
@@ -28,7 +38,7 @@ export default function App() {
   // so each one can be reviewed without clicking through. Undefined in the
   // real app, which always opens on the index.
   const [route, setRoute] = useState<Route>(
-    () => (window as unknown as { __cucinaRoute?: Route }).__cucinaRoute ?? { kind: 'all' },
+    () => (window as unknown as { __cucinaRoute?: Route }).__cucinaRoute ?? lastRoute(),
   )
   const [lines, setLines] = useState<LogLine[]>([])
   const [editing, setEditing] = useState<Server | null>(
@@ -53,6 +63,14 @@ export default function App() {
   /** The first list is in, so the hero exists for the sun to aim at. */
   const [ready, setReady] = useState(false)
   const disc = useRef<HTMLSpanElement>(null)
+
+  useEffect(() => localStorage.setItem(ROUTE_KEY, JSON.stringify(route)), [route])
+
+  // Held only until the first list is in, so a return visit never flashes the
+  // empty index on its way back.
+  useEffect(() => {
+    if (reopened && ready) setLaunch('done')
+  }, [ready])
 
   // The listener registers once and reads the open server through a ref,
   // rather than re-subscribing on every navigation.
@@ -344,7 +362,7 @@ export default function App() {
     </div>
 
     {/* Outside .app, which is held at nothing until the sun has gone. */}
-    {launch === 'done' ? null : (
+    {launch === 'done' || reopened ? null : (
       <Intro ready={ready} disc={disc} onSettle={arrive} onDone={opened} />
     )}
     </>
