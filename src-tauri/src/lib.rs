@@ -21,8 +21,8 @@ pub struct AppState {
 const EVENT: &str = "cucina://event";
 
 /// Bring the window forward, building it again if it was closed. Closing
-/// destroys it, because a hidden one keeps three WebKit processes and about
-/// 100 MB alive for as long as Cucina sits in the menu bar.
+/// destroys it, because a hidden one keeps its whole web page loaded for as
+/// long as Cucina sits in the menu bar.
 ///
 /// Main thread only: building a window waits on it.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
