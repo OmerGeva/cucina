@@ -3,7 +3,7 @@
 //! Rebuilt only when a status actually changes — never on a timer, and never
 //! for log output.
 
-use cucina_core::model::{Origin, State};
+use cucina_core::model::{Origin, Run, State};
 use cucina_core::proto::ServerView;
 use cucina_core::Supervisor;
 use std::sync::Arc;
@@ -69,6 +69,36 @@ fn uptime(ms: u64) -> String {
     }
 }
 
+/// Both ends of a command, because agents write long ones: the start says what
+/// runs it, and the end is usually the part that tells two of them apart.
+fn shorten(command: &str) -> String {
+    const HEAD: usize = 14;
+    const TAIL: usize = 32;
+    let chars: Vec<char> = command
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .collect();
+    if chars.len() <= HEAD + TAIL + 1 {
+        return chars.into_iter().collect();
+    }
+    let head: String = chars[..HEAD].iter().collect();
+    let tail: String = chars[chars.len() - TAIL..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// "Stop  npm run seed   API   12m". The verb is spelled out because, unlike a
+/// server, a stopped task does not leave a row behind to start it from.
+fn run_label(run: &Run, server: &str) -> String {
+    let ms = cucina_core::model::now_ms().saturating_sub(run.started_at);
+    format!(
+        "Stop  {}   {server}   {}",
+        shorten(&run.command),
+        uptime(ms)
+    )
+}
+
 /// Clicking a row toggles it — the shortest path to what you came for.
 fn toggle_item<R: Runtime>(app: &AppHandle<R>, view: &ServerView) -> tauri::Result<MenuItem<R>> {
     MenuItem::with_id(
@@ -80,7 +110,11 @@ fn toggle_item<R: Runtime>(app: &AppHandle<R>, view: &ServerView) -> tauri::Resu
     )
 }
 
-fn build_menu<R: Runtime>(app: &AppHandle<R>, views: &[ServerView]) -> tauri::Result<Menu<R>> {
+fn build_menu<R: Runtime>(
+    app: &AppHandle<R>,
+    views: &[ServerView],
+    runs: &[Run],
+) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
 
     if views.is_empty() {
@@ -144,9 +178,33 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, views: &[ServerView]) -> tauri::Re
         }
     }
 
+    if !runs.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+        menu.append(&MenuItem::with_id(
+            app,
+            "noop-tasks",
+            "Running tasks",
+            false,
+            None::<&str>,
+        )?)?;
+        for run in runs {
+            let server = views
+                .iter()
+                .find(|v| v.server.id == run.server_id)
+                .map_or(run.server_id.as_str(), |v| v.server.name.as_str());
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("run-stop:{}", run.run_id),
+                run_label(run, server),
+                true,
+                None::<&str>,
+            )?)?;
+        }
+    }
+
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    let any_live = views.iter().any(|v| v.status.state.is_live());
+    let any_live = !runs.is_empty() || views.iter().any(|v| v.status.state.is_live());
     if any_live {
         let stop_all = MenuItem::with_id(app, "stop-all", "Stop everything", true, None::<&str>)?;
         menu.append(&stop_all)?;
@@ -162,7 +220,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, views: &[ServerView]) -> tauri::Re
 
 pub fn create<R: Runtime>(app: &AppHandle<R>, sup: Arc<Supervisor>) -> tauri::Result<TrayIcon<R>> {
     let views = views(&sup);
-    let menu = build_menu(app, &views)?;
+    let menu = build_menu(app, &views, &sup.live_runs())?;
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         // Template mode lets macOS invert the mark for light and dark menu bars.
@@ -187,15 +245,16 @@ pub fn views(sup: &Arc<Supervisor>) -> Vec<ServerView> {
 /// Redraw the menu and the icon. Cheap, but only called on real state changes.
 pub fn refresh<R: Runtime>(app: &AppHandle<R>, sup: &Arc<Supervisor>) {
     let views = views(sup);
+    let runs = sup.live_runs();
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
 
-    if let Ok(menu) = build_menu(app, &views) {
+    if let Ok(menu) = build_menu(app, &views, &runs) {
         let _ = tray.set_menu(Some(menu));
     }
 
-    let live = views.iter().filter(|v| v.status.state.is_live()).count();
+    let live = views.iter().filter(|v| v.status.state.is_live()).count() + runs.len();
     // The uptime ticker comes through here every 30 seconds, for weeks. The
     // icon and count only follow the number running, so leave them alone
     // until it moves instead of decoding a new image each time.
@@ -234,6 +293,9 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
                     let _ = sup.stop(&view.server.id);
                 }
             }
+            for run in sup.live_runs() {
+                let _ = sup.stop_run(&run.run_id);
+            }
         }
         other => {
             if let Some(server_id) = other.strip_prefix("toggle:") {
@@ -247,6 +309,8 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 } else {
                     sup.start(server_id, Origin::User)
                 };
+            } else if let Some(run_id) = other.strip_prefix("run-stop:") {
+                let _ = sup.stop_run(run_id);
             } else if let Some(group) = other.strip_prefix("group-start:") {
                 for view in views(&sup) {
                     if view.server.group == group && !view.status.state.is_live() {
@@ -261,5 +325,25 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten;
+
+    #[test]
+    fn short_commands_are_left_alone() {
+        assert_eq!(shorten("npm run seed"), "npm run seed");
+        assert_eq!(shorten("cd api &&\n  make"), "cd api && make");
+    }
+
+    #[test]
+    fn long_commands_keep_the_end_that_tells_them_apart() {
+        let fe = shorten("zsh /Users/someone/code/acme/tasks/local-stack/stack.sh fe");
+        let api = shorten("zsh /Users/someone/code/acme/tasks/local-stack/stack.sh api");
+        assert!(fe.starts_with("zsh /Users") && fe.ends_with("stack.sh fe"));
+        assert_ne!(fe, api);
+        assert!(shorten(&"é".repeat(300)).chars().count() < 50);
     }
 }

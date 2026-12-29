@@ -158,6 +158,9 @@ pub struct Supervisor {
     /// The current or most recent task run, keyed by server id.
     runs: Mutex<HashMap<String, Active>>,
     next_run: AtomicU64,
+    /// Held while writing the store. Saves share one temporary file, so two at
+    /// once pulled it out from under each other and one of them failed.
+    saving: Mutex<()>,
     rt: Mutex<HashMap<String, Runtime>>,
     logs: Mutex<HashMap<String, Ring>>,
     listeners: Mutex<Vec<Arc<Listener>>>,
@@ -191,6 +194,7 @@ impl Supervisor {
             tasks: Mutex::new(doc.tasks),
             runs: Mutex::new(HashMap::new()),
             next_run: AtomicU64::new(1),
+            saving: Mutex::new(()),
             rt: Mutex::new(rt),
             logs: Mutex::new(HashMap::new()),
             listeners: Mutex::new(Vec::new()),
@@ -275,6 +279,7 @@ impl Supervisor {
 
     /// Save servers alongside whatever project records and tasks we hold.
     fn persist(&self, servers: &[Server]) -> Result<(), String> {
+        let _saving = self.saving.lock().unwrap();
         let groups = self.groups.lock().unwrap().clone();
         let tasks = self.tasks.lock().unwrap().clone();
         store::save(servers, &groups, &tasks).map_err(|e| format!("Couldn't save: {e}"))
@@ -788,6 +793,21 @@ impl Supervisor {
     /// The current or most recent run for a server.
     pub fn run_of(&self, id: &str) -> Option<Run> {
         self.runs.lock().unwrap().get(id).map(|a| a.run.clone())
+    }
+
+    /// Every run still going, oldest first — what the menu bar lists, so a task
+    /// that turned out to be a server cannot be forgotten.
+    pub fn live_runs(&self) -> Vec<Run> {
+        let mut live: Vec<Run> = self
+            .runs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|a| a.run.is_live())
+            .map(|a| a.run.clone())
+            .collect();
+        live.sort_by_key(|r| r.started_at);
+        live
     }
 
     pub fn find_run(&self, run_id: &str) -> Option<Run> {
