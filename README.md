@@ -88,7 +88,7 @@ there is no tap for now.
 
 ![Adding a server](docs/add.png)
 
-The menu bar shows what is running and starts or stops anything in one click. Closing the
+The menu bar shows what is running, tasks included, and starts or stops anything in one click. Closing the
 window leaves your servers running; quitting Cucina stops them.
 
 Per server you can also set environment variables, restart-on-crash, and start-when-Cucina-opens.

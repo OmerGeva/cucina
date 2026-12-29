@@ -224,6 +224,48 @@ fn gives_servers_distinct_ids() {
     assert!(sup.get(&a.id).is_none());
 }
 
+/// The menu bar lists these, so a task left going has to stay in the list until
+/// it is stopped, and leave it once it is.
+#[test]
+fn a_running_task_is_listed_until_it_is_stopped() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    scratch();
+    let sup = Supervisor::new();
+    let id = sup.upsert(server("tasked", "sleep 60")).expect("saved").id;
+    let run = sup
+        .run_command(&id, "sleep 60", Origin::User)
+        .expect("started");
+
+    let live = sup.live_runs();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].run_id, run.run_id);
+
+    sup.stop_run(&run.run_id).expect("stopped");
+    until("the task to leave the list", || sup.live_runs().is_empty());
+    sup.remove(&id).expect("removed");
+}
+
+/// Agents bring up a whole stack at once, one task per server.
+#[test]
+fn tasks_added_at_the_same_moment_are_all_saved() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    scratch();
+    let sup = Supervisor::new();
+    let id = sup.upsert(server("busy", "sleep 60")).expect("saved").id;
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            let (sup, id) = (&sup, &id);
+            s.spawn(move || {
+                for n in 0..20 {
+                    sup.add_task(id, &format!("task {t} {n}")).expect("added");
+                }
+            });
+        }
+    });
+    assert_eq!(sup.tasks(&id).len(), 160);
+    sup.remove(&id).expect("removed");
+}
+
 /// The app's listener waits on the main thread, and the main thread emits
 /// events of its own. One listener call in progress must not block another
 /// thread's event, or the two wait on each other and the app freezes.

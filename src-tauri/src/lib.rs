@@ -407,7 +407,7 @@ fn ensure_ticker(app: &AppHandle, sup: &Arc<Supervisor>) {
         loop {
             std::thread::sleep(Duration::from_secs(30));
             let Some(sup) = weak.upgrade() else { return };
-            if !sup.statuses().iter().any(|s| s.state.is_live()) {
+            if sup.live_runs().is_empty() && !sup.statuses().iter().any(|s| s.state.is_live()) {
                 break;
             }
             tray::refresh(&handle, &sup);
@@ -521,9 +521,9 @@ pub fn run() {
                             let _ = event_handle.emit(EVENT, &ev);
                         }
                     }
-                    // A task run is not a server, so it changes nothing the
-                    // menu bar shows — forward it and skip the tray redraw.
-                    Event::Run(_) | Event::Tasks { .. } => {
+                    // The saved list is not in the menu bar, only what is
+                    // running — forward it and skip the tray redraw.
+                    Event::Tasks { .. } => {
                         let _ = event_handle.emit(EVENT, &ev);
                     }
                     _ => {

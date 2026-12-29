@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "cucina-app"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cucina-core",
  "serde",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "cucina-cli"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cucina-core",
  "libc",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "cucina-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "libc",
  "serde",
